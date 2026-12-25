@@ -18,6 +18,8 @@ All notable changes to this repository are documented here.
 
 ### Security
 
+- the MCP endpoint must use HTTPS when the API key is sent, except on localhost;
+- control characters are removed from server and model text before it is printed;
 - `requests` and `urllib3` have patched minimum versions (`>=2.34.2` and `>=2.8.1`).
 
 ## 2.0.0 — 2026-08-07

@@ -105,6 +105,15 @@ function defaultMcpUrl(): string {
   return `${apiUrl}/mcp`;
 }
 
+/** Upstream text is printed as is, so it must not control the terminal. */
+export function printable(text: string): string {
+  return text.replace(/(?![\n\t])[\p{Cc}\p{Cf}]/gu, "");
+}
+
+function cleanStrings(_key: string, value: unknown): unknown {
+  return typeof value === "string" ? printable(value) : value;
+}
+
 function decodeJsonRpcEnvelope<T>(
   text: string,
   contentType: string,
@@ -126,7 +135,7 @@ function decodeJsonRpcEnvelope<T>(
 
   for (const candidate of candidates) {
     try {
-      const parsed = JSON.parse(candidate) as unknown;
+      const parsed = JSON.parse(candidate, cleanStrings) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         return parsed as JsonRpcEnvelope<T>;
       }
@@ -189,7 +198,7 @@ export function parseToolResult(result: ToolCallResult): unknown {
 
   if (textPart?.text !== undefined) {
     try {
-      return JSON.parse(textPart.text);
+      return JSON.parse(textPart.text, cleanStrings);
     } catch {
       return textPart.text;
     }
@@ -214,6 +223,15 @@ export class McpClient {
     this.url = url;
   }
 
+  private authorization(): Record<string, string> {
+    if (!this.apiKey) return {};
+    const { protocol, hostname } = new URL(this.url);
+    if (protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(hostname)) {
+      throw new Error("SUWAPPU_MCP_URL must use HTTPS (HTTP is allowed only for localhost)");
+    }
+    return { Authorization: `Bearer ${this.apiKey}` };
+  }
+
   private headers(
     mode: "modern" | "legacy",
     method: string,
@@ -222,7 +240,7 @@ export class McpClient {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
-      ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
+      ...this.authorization(),
     };
 
     if (mode === "modern") {

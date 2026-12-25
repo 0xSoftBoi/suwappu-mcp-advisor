@@ -14,7 +14,9 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -41,11 +43,26 @@ NATIVE_ONLY_NOTE = (
 )
 
 
+def printable(value: Any) -> Any:
+    """Strip terminal controls from every string in an upstream value."""
+    if isinstance(value, str):
+        return "".join(
+            char
+            for char in value
+            if char in "\n\t" or unicodedata.category(char) not in ("Cc", "Cf")
+        )
+    if isinstance(value, list):
+        return [printable(item) for item in value]
+    if isinstance(value, dict):
+        return {printable(key): printable(item) for key, item in value.items()}
+    return value
+
+
 def _decode_jsonrpc_response(response: requests.Response) -> dict[str, Any]:
     """Decode either JSON or the single-message SSE form allowed by MCP HTTP."""
     content_type = response.headers.get("content-type", "")
     if "text/event-stream" not in content_type:
-        data = response.json()
+        data = printable(response.json())
         if not isinstance(data, dict):
             raise RuntimeError("MCP returned a non-object JSON-RPC response")
         return data
@@ -61,7 +78,7 @@ def _decode_jsonrpc_response(response: requests.Response) -> dict[str, Any]:
         payload = "\n".join(data_lines)
         if payload == "[DONE]":
             continue
-        data = json.loads(payload)
+        data = printable(json.loads(payload))
         if isinstance(data, dict):
             return data
 
@@ -132,6 +149,15 @@ class McpClient:
             "Accept": "application/json, text/event-stream",
         }
         if self.api_key:
+            url = urlsplit(self.url)
+            if url.scheme != "https" and url.hostname not in (
+                "localhost",
+                "127.0.0.1",
+                "::1",
+            ):
+                raise RuntimeError(
+                    "SUWAPPU_MCP_URL must use HTTPS (HTTP is allowed only for localhost)"
+                )
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         if mode == "modern":
@@ -369,7 +395,7 @@ class McpClient:
 
         if text is not None:
             try:
-                return json.loads(text)
+                return printable(json.loads(text))
             except json.JSONDecodeError:
                 return text
 
@@ -899,7 +925,7 @@ def main() -> None:
         print(f"AI notes unavailable: {type(exc).__name__}", file=sys.stderr)
     if ai_result:
         print("\nAI research notes:\n")
-        print(ai_result)
+        print(printable(ai_result))
         print("\nHeuristic cross-check:\n")
     else:
         print(

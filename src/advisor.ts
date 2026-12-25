@@ -17,7 +17,7 @@ import {
   type PriceData,
   type ResearchFlag,
 } from "./analysis.js";
-import { McpClient, operationTimeoutMs, type McpTool } from "./mcp.js";
+import { McpClient, operationTimeoutMs, printable, type McpTool } from "./mcp.js";
 import {
   ADVISOR_TOOL_ALLOWLIST,
   assertAdvisorToolAllowed,
@@ -76,7 +76,7 @@ function parsePrices(value: unknown): Record<string, PriceData> {
     const usd = Number(entry.usd);
     const change = entry.change_24h;
     if (!Number.isFinite(usd) || usd <= 0) continue;
-    prices[symbol.toUpperCase()] = {
+    prices[printable(symbol).toUpperCase()] = {
       usd,
       change_24h:
         change === null || change === undefined
@@ -333,7 +333,7 @@ async function main(): Promise<void> {
   }
   if (aiAnalysis) {
     console.log("\nAI research notes:\n");
-    console.log(aiAnalysis);
+    console.log(printable(aiAnalysis));
     console.log("\nHeuristic cross-check:\n");
   } else {
     console.log(
