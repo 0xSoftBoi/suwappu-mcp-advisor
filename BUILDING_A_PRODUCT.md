@@ -26,6 +26,7 @@ LLM prose is a presentation layer. Persist a deterministic decision record first
   "observed_at": "2026-08-07T12:00:00Z",
   "policy_version": "portfolio-monitor-v1",
   "facts": {
+    "balance_coverage": "native_and_tokens",
     "total_usd": 1000,
     "largest_position": { "symbol": "ETH", "share_pct": 90 },
     "stablecoin_share_pct": 10
@@ -43,6 +44,8 @@ LLM prose is a presentation layer. Persist a deterministic decision record first
   }
 }
 ```
+
+Record coverage with every snapshot. The hosted `get_portfolio` tool returns native coins only today, so a record made from it should say `native_only` and leave out position share, stablecoin share, and the flags that depend on them.
 
 The action names above are workflow labels, not trade instructions. Keep the raw observations that caused each flag. Do not persist API keys. Minimize or pseudonymize wallet identifiers when a customer-facing audit record does not need the raw address.
 

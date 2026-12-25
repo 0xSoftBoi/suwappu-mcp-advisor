@@ -14,11 +14,15 @@ TypeScript MCP and optional model-provider requests use `SUWAPPU_OPERATION_TIMEO
 
 Every allowed operation is read-only, so a timeout cannot directly duplicate a financial action. It can still duplicate cost or generated output. A hosted product should dedupe/suppress retries at the workflow layer and record whether facts were successfully persisted before invoking a model again.
 
+## Portfolio coverage
+
+The hosted `get_portfolio` tool returns native coins only and silently leaves out a chain whose balance read failed. Until it returns a token balance, the report carries a `COVERAGE` line and raises no concentration or liquidity flags. Do not read a missing flag as an all-clear, and do not alert on stablecoin share or position share from native-only data.
+
 ## Evidence before prose
 
-Persist normalized portfolio facts, price observations, policy version, deterministic flags, source protocol/tool versions, and observation time before generated commentary. Generated prose is a render of evidence, not the authoritative record.
+Persist normalized portfolio facts and their coverage, price observations, policy version, deterministic flags, source protocol/tool versions, and observation time before generated commentary. Generated prose is a render of evidence, not the authoritative record.
 
-When a model provider is unavailable, the deterministic heuristic remains a supported degraded mode. Track that state explicitly instead of silently presenting fallback text as model output.
+When a model provider is unavailable, the run prints `AI notes unavailable` to stderr and the deterministic heuristic remains a supported degraded mode. Track that state explicitly instead of silently presenting fallback text as model output.
 
 ## Cost and tenant isolation
 

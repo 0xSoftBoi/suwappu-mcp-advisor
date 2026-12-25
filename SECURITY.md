@@ -36,6 +36,10 @@ adding either to a fork is a new money-path capability. Review its custody,
 authorization, simulation, retry/idempotency, and approval design separately;
 do not infer that this repository's read-only safety properties still apply.
 
+The hosted MCP catalog also includes `bank_*` tools, and some of them move
+money. The advisor's API key may be able to call them even though this client
+refuses to. Protect the key as you would a payment credential.
+
 Never commit credentials. Use least-privilege API keys and disposable test
 wallets when experimenting with a fork that adds any execution capability.
 

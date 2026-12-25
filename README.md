@@ -6,6 +6,8 @@ This repo is deliberately small enough to copy from. It shows modern MCP discove
 
 > Research example only — not financial advice. This program never calls `execute_swap` and never submits managed execution.
 
+> **Coverage limit:** the hosted `get_portfolio` tool reports native coins only (ETH, MATIC, BNB; SOL on Solana). It does not report tokens such as USDC, and it leaves out a chain whose balance it could not read. The advisor says so in the report and does not score concentration, diversification, or stablecoins from that data. Scoring starts by itself once the server returns a token balance.
+
 ## What this example teaches
 
 - Prefer stateless MCP `2026-07-28`: probe `server/discover`, send self-describing request `_meta`, and mirror the required `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` HTTP headers.
@@ -33,11 +35,11 @@ The TypeScript and Python files hand-roll the small amount of wire protocol on p
 
 ## Hosted MCP surface
 
-The hosted server currently exposes 22 tools. Discovery is the source of truth, so builders should still call `tools/list` at runtime.
+This table follows the server source as of 2026-12-25. Discovery is the source of truth, so builders should still call `tools/list` at runtime.
 
 | Area | Tools | Capability |
 | --- | --- | --- |
-| Core data & discovery | `get_quote`, `get_portfolio`, `get_prices`, `list_chains`, `list_tokens`, `get_tempo_tokens`, `browse_mpp_directory` | Read-only |
+| Core data & discovery | `get_quote`, `get_portfolio`, `get_prices`, `list_chains`, `list_tokens`, `get_tempo_tokens`, `near_resolve_asset`, `near_convert_amount` | Read-only |
 | Simulation | `simulate_swap` | Read-only simulation; no broadcast |
 | Transaction preparation | `execute_swap` | Builds an unsigned self-custody transaction |
 | Predictions | `predict_markets`, `predict_market`, `predict_book`, `predict_price`, `predict_trades` | Read-only |
@@ -45,6 +47,11 @@ The hosted server currently exposes 22 tools. Discovery is the source of truth, 
 | Lending | `lend_markets`, `lend_market` | Read-only |
 | Swap observability | `get_swap_status`, `get_swap_history` | Read-only |
 | Policy | `list_wallet_policies` | Read-only |
+| Banking | `bank_*`, such as `bank_summary` and `bank_transfer` | **Mixed:** some read, others open accounts or move money |
+
+The server hides `browse_mpp_directory` unless its operator enables it.
+
+The `bank_*` tools are the reason to keep a local allowlist. An API key that can read a portfolio here may also be able to call a tool that moves money. This advisor refuses every tool outside its own list.
 
 The MCP method catalog also includes resources and prompts. Use `resources/list` / `resources/read` and `prompts/list` / `prompts/get` rather than assuming names or URIs.
 
@@ -55,9 +62,12 @@ You can perform the MCP handshake and discovery without an API key. The followin
 - `list_chains`
 - `list_tokens`
 - `get_tempo_tokens`
-- `browse_mpp_directory`
+- `near_resolve_asset`
+- `near_convert_amount`
+- `get_prices`
+- `get_quote` (10 a minute per IP address; the `quote_id` cannot be used for a transaction)
 
-Portfolio, price, quote, and account-specific data paths should be used with your Suwappu API key.
+Portfolio and other account data need your Suwappu API key. The advisor always needs a key, because it always reads a portfolio.
 
 Run the catalog viewer anonymously:
 
@@ -131,7 +141,7 @@ python advisor.py
 python advisor.py --quotes
 ```
 
-`--quotes` is still non-transactional: it calls `get_quote` only for a held asset that crossed the example's concentration threshold, with amount and chain grounded in the observed portfolio. A price drop in an unheld asset never becomes a buy instruction. The CLI never prepares, signs, or broadcasts a transaction.
+`--quotes` is still non-transactional: it calls `get_quote` only for a held asset, with amount and chain grounded in the observed portfolio. That is the holding that crossed the concentration threshold or, while only native coins are reported, the largest native holding. The price is information, not a suggestion to trade. A price drop in an unheld asset never becomes a buy instruction. The CLI never prepares, signs, or broadcasts a transaction.
 
 ## Builder pattern
 
@@ -146,7 +156,7 @@ A safe Suwappu MCP client has two policies: what the server advertises and what 
 
 This repo implements those rules in both `src/mcp.ts` / `src/policy.ts` and `advisor.py`.
 
-The heuristic deliberately emits research flags such as `reduce_concentration` and `review_liquidity`, not `buy` / `sell` orders. The thresholds are example policy inputs, not evidence that a trade is profitable or suitable.
+The heuristic deliberately emits research flags such as `reduce_concentration` and `review_liquidity`, not `buy` / `sell` orders. It raises them only when the portfolio data includes token balances. The thresholds are example policy inputs, not evidence that a trade is profitable or suitable.
 
 ## Turn the example into a product
 
@@ -178,7 +188,7 @@ CI also builds the non-root container and runs CodeQL. See [CONTRIBUTING.md](CON
 
 The hosted MCP endpoint is the runtime source of truth.
 
-Verified 2026-08-07:
+Verified 2026-12-25:
 
 - `@suwappu/sdk` on npm is `0.4.0`; newer `0.6.0` TypeScript SDK work exists in the core repository but is not the published npm package yet.
 - `@suwappu/mcp-server` on npm is `0.1.1`; current `0.6.0` source is a forwarding stdio bridge to the hosted endpoint and is not published yet.
