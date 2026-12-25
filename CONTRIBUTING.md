@@ -4,7 +4,7 @@ Thanks for improving the Suwappu MCP Advisor. Its security boundary is the appli
 
 ## Development
 
-Requires Bun 1.3.14+ and Python 3.12+ for the companion implementation.
+Requires Bun 1.4.5+ and Python 3.13 for the companion implementation.
 
 ```bash
 npm ci
