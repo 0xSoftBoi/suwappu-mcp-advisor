@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import re
+import sys
 from typing import Any
 
 import requests
@@ -25,13 +26,19 @@ PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion"
 CLIENT_INFO_META = "io.modelcontextprotocol/clientInfo"
 CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
 SERVER_INFO_META = "io.modelcontextprotocol/serverInfo"
-CLIENT_INFO = {"name": "suwappu-mcp-advisor-python", "version": "2.0.0"}
+CLIENT_INFO = {"name": "suwappu-mcp-advisor-python", "version": "2.1.0"}
 ADVISOR_TOOL_ALLOWLIST = {
     "get_portfolio",
     "get_prices",
     "list_chains",
     "get_quote",
 }
+STABLE_SYMBOLS = {"USDC", "USDT", "DAI"}
+NATIVE_SYMBOLS = {"ETH", "MATIC", "POL", "BNB", "SOL"}
+NATIVE_ONLY_NOTE = (
+    "get_portfolio returned native coins only. Token balances such as USDC are "
+    "not included, and a chain whose balance could not be read is left out."
+)
 
 
 def _decode_jsonrpc_response(response: requests.Response) -> dict[str, Any]:
@@ -448,6 +455,49 @@ def parse_prices(value: Any) -> dict[str, dict[str, float | None]]:
     return prices
 
 
+def _is_held(balance: dict[str, Any]) -> bool:
+    try:
+        return float(balance["balance"]) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def has_token_balances(balances: list[dict[str, Any]]) -> bool:
+    """Whether shares of the whole wallet can be judged.
+
+    The hosted get_portfolio tool reports native coins only, so a wallet full of
+    USDC looks like 100% ETH until the server returns token balances.
+    """
+    return any(
+        str(balance["symbol"]).upper() not in NATIVE_SYMBOLS for balance in balances
+    )
+
+
+def quote_candidates(
+    portfolio: dict[str, Any],
+    flags: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Holdings to price for --quotes: flagged ones, or the largest native coin."""
+    largest_first = sorted(
+        portfolio["balances"],
+        key=lambda balance: balance["usd_value"],
+        reverse=True,
+    )
+    if not has_token_balances(largest_first):
+        return largest_first[:1]
+    candidates = []
+    for flag in flags:
+        if flag["action"] != "reduce_concentration":
+            continue
+        holding = next(
+            (item for item in largest_first if item["symbol"] == flag["token"]),
+            None,
+        )
+        if holding:
+            candidates.append(holding)
+    return candidates
+
+
 def rule_based_analysis(
     portfolio: dict[str, Any],
     prices: dict[str, dict[str, float | None]],
@@ -459,15 +509,32 @@ def rule_based_analysis(
     if total_usd <= 0:
         return "Portfolio has no positive USD valuation to analyze.", flags
 
+    full_coverage = has_token_balances(balances)
     lines = [
         "=" * 55,
         "  PORTFOLIO ADVISORY REPORT",
         "=" * 55,
-        "\n  1. CONCENTRATION RISK",
     ]
+    if not full_coverage:
+        lines.append(f"\n  COVERAGE: {NATIVE_ONLY_NOTE}")
+    lines.append(
+        "\n  1. CONCENTRATION RISK"
+        if full_coverage
+        else "\n  1. CONCENTRATION RISK (not scored: token balances missing)"
+    )
     for balance in balances:
         pct = (float(balance["usd_value"]) / total_usd) * 100
-        if pct > 50:
+        if balance["usd_value"] == 0 and _is_held(balance):
+            lines.append(
+                f"     NO PRICE: {balance['symbol']} on {balance['chain']} "
+                "is held but has no USD value here"
+            )
+        elif not full_coverage:
+            lines.append(
+                f"     {balance['symbol']} on {balance['chain']}: "
+                f"{pct:.1f}% of the native coins reported"
+            )
+        elif pct > 50:
             lines.append(
                 f"     WARNING: {balance['symbol']} is {pct:.1f}% of portfolio (>50%)"
             )
@@ -490,8 +557,10 @@ def rule_based_analysis(
 
     lines.append("\n  2. MOMENTUM SIGNALS (24h)")
     for symbol, data in prices.items():
-        change = float(data.get("change_24h") or 0)
-        if change > 5:
+        change = data.get("change_24h")
+        if change is None:
+            lines.append(f"     N/A: {symbol} 24h change unavailable")
+        elif change > 5:
             lines.append(
                 f"     UP: {symbol} +{change:.1f}% — review concentration/risk"
             )
@@ -501,30 +570,35 @@ def rule_based_analysis(
             lines.append(f"     FLAT: {symbol} {change:+.1f}%")
 
     chains = {str(balance["chain"]) for balance in balances if balance.get("chain")}
-    score = min(10, len(balances) * 2 + len(chains))
+    if full_coverage:
+        score = f"Heuristic score: {min(10, len(balances) * 2 + len(chains))}/10"
+    else:
+        score = "Not scored: token balances missing"
     lines.extend(
         [
             "\n  3. DIVERSIFICATION",
-            f"     Tokens held: {len(balances)}",
+            f"     {'Tokens held' if full_coverage else 'Native balances seen'}: "
+            f"{len(balances)}",
             f"     Chains used: {len(chains)} ({', '.join(sorted(chains))})",
-            f"     Heuristic score: {score}/10",
+            f"     {score}",
         ]
     )
 
-    stable_symbols = {"USDC", "USDT", "DAI"}
     stable_usd = sum(
         float(balance["usd_value"])
         for balance in balances
-        if str(balance["symbol"]).upper() in stable_symbols
+        if str(balance["symbol"]).upper() in STABLE_SYMBOLS
     )
     stable_pct = (stable_usd / total_usd) * 100
     lines.extend(
         [
             "\n  4. STABLECOIN RATIO",
-            f"     Stablecoins: ${stable_usd:,.2f} ({stable_pct:.1f}%)",
+            f"     Stablecoins: ${stable_usd:,.2f} ({stable_pct:.1f}%)"
+            if full_coverage
+            else "     Not scored: stablecoins are tokens, so they are not in this data",
         ]
     )
-    if stable_pct < 10:
+    if full_coverage and stable_pct < 10:
         lines.append(
             "     FLAG: Stablecoin allocation is below this example's 10% heuristic."
         )
@@ -551,7 +625,12 @@ def rule_based_analysis(
                 f"{flag['token']}: {flag['reason']}"
             )
     else:
-        lines.append("     No heuristic flags triggered.")
+        lines.append(
+            "     No heuristic flags triggered."
+            if full_coverage
+            else "     No concentration or liquidity flags: "
+            "check the wallet's token balances before acting."
+        )
 
     return "\n".join(lines), flags
 
@@ -561,6 +640,19 @@ def analyze_with_ai(
     prices: dict[str, Any],
     chains: Any,
 ) -> str | None:
+    if has_token_balances(portfolio["balances"]):
+        scope = (
+            "Discuss concentration, 24h moves, diversification, and stablecoin "
+            "exposure."
+        )
+    else:
+        scope = (
+            f"Data gap: {NATIVE_ONLY_NOTE} Say this first. Discuss 24h moves only. "
+            "Do not draw conclusions about concentration, diversification, or "
+            "stablecoin and liquidity levels, and do not suggest selling or "
+            "rebalancing."
+        )
+
     prompt = f"""Analyze this crypto portfolio as a research exercise. Do not imply
 that any trade has been approved or executed.
 
@@ -573,7 +665,7 @@ Prices:
 Supported chains:
 {json.dumps(chains, indent=2)}
 
-Discuss concentration, 24h moves, diversification, and stablecoin exposure.
+{scope}
 Clearly label assumptions and research flags."""
 
     openai_key = os.environ.get("OPENAI_API_KEY")
@@ -675,39 +767,28 @@ def show_illustrative_quotes(
     portfolio: dict[str, Any],
     flags: list[dict[str, str]],
 ) -> None:
+    holdings = quote_candidates(portfolio, flags)
+    if not holdings:
+        return
     print(
         "\nIllustrative quotes (--quotes): get_quote is read-only; "
         "no transaction is prepared, signed, or broadcast."
     )
-    balances = portfolio["balances"]
+    print("Prices are information, not a suggestion to trade.")
 
-    for flag in flags:
-        if flag["action"] != "reduce_concentration":
-            continue
-        holding = next(
-            (
-                balance
-                for balance in balances
-                if balance["symbol"] == flag["token"]
-            ),
-            None,
-        )
-        if not holding or not holding.get("chain"):
-            continue
-        try:
-            available = float(holding["balance"])
-        except (TypeError, ValueError):
-            continue
-        if available <= 0:
+    for holding in holdings:
+        symbol = holding["symbol"]
+        if not _is_held(holding) or not holding.get("chain"):
+            print(f"  Skip {symbol}: no usable held balance/chain.")
             continue
 
-        amount = min(available, 0.1)
+        amount = min(float(holding["balance"]), 0.1)
         try:
             quote = call_advisor_tool(
                 client,
                 "get_quote",
                 {
-                    "from_token": flag["token"],
+                    "from_token": symbol,
                     "to_token": "USDC",
                     "amount": str(amount),
                     "chain": holding["chain"],
@@ -717,12 +798,9 @@ def show_illustrative_quotes(
                 output = quote.get("to_amount", quote.get("amount_out", "?"))
             else:
                 output = "?"
-            print(
-                f"  {amount} {flag['token']} → {output} USDC "
-                f"on {holding['chain']}"
-            )
+            print(f"  {amount} {symbol} → {output} USDC on {holding['chain']}")
         except Exception as exc:  # Example CLI: report quote failure and continue.
-            print(f"  Quote unavailable for {flag['token']}: {exc}")
+            print(f"  Quote unavailable for {symbol}: {exc}")
 
 
 def main() -> None:
@@ -781,10 +859,19 @@ def main() -> None:
         )
     )
     if not portfolio["balances"] or portfolio["total_usd"] <= 0:
-        print("Portfolio has no positive balance valuation to analyze.")
+        print(
+            "get_portfolio returned no native coin with a USD value, so there is "
+            "nothing to analyze. It does not report tokens such as USDC, so this "
+            "does not mean that the wallet is empty."
+        )
         return
 
-    print(f"\nPortfolio value: ${portfolio['total_usd']:,.2f}")
+    label = (
+        "Portfolio value"
+        if has_token_balances(portfolio["balances"])
+        else "Native coins only, tokens not included"
+    )
+    print(f"\n{label}: ${portfolio['total_usd']:,.2f}")
     for balance in portfolio["balances"]:
         pct = (balance["usd_value"] / portfolio["total_usd"]) * 100
         print(
@@ -803,19 +890,24 @@ def main() -> None:
     chains = call_advisor_tool(client, "list_chains")
 
     report, flags = rule_based_analysis(portfolio, prices)
-    ai_result = analyze_with_ai(portfolio, prices, chains)
+    ai_result = None
+    try:
+        ai_result = analyze_with_ai(portfolio, prices, chains)
+    except requests.HTTPError as exc:
+        print(f"AI notes unavailable: HTTP {exc.response.status_code}", file=sys.stderr)
+    except (requests.RequestException, LookupError, TypeError, ValueError) as exc:
+        print(f"AI notes unavailable: {type(exc).__name__}", file=sys.stderr)
     if ai_result:
         print("\nAI research notes:\n")
         print(ai_result)
         print("\nHeuristic cross-check:\n")
     else:
         print(
-            "\n(No AI provider + model configured — "
-            "using the deterministic heuristic.)\n"
+            "\n(No AI notes — using the deterministic heuristic.)\n"
         )
     print(report)
 
-    if args.quotes and flags:
+    if args.quotes:
         show_illustrative_quotes(client, portfolio, flags)
 
     print(

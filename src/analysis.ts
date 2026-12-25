@@ -22,6 +22,38 @@ export interface Portfolio {
 }
 
 const STABLE_SYMBOLS = new Set(["USDC", "USDT", "DAI"]);
+const NATIVE_SYMBOLS = new Set(["ETH", "MATIC", "POL", "BNB", "SOL"]);
+
+export const NATIVE_ONLY_NOTE =
+  "get_portfolio returned native coins only. Token balances such as USDC are not included, and a chain whose balance could not be read is left out.";
+
+/**
+ * The hosted get_portfolio tool reports native coins only, so a wallet full of
+ * USDC looks like 100% ETH. Shares of the whole wallet can only be judged once
+ * the server returns at least one token balance.
+ */
+export function hasTokenBalances(balances: Balance[]): boolean {
+  return balances.some(
+    (balance) => !NATIVE_SYMBOLS.has(balance.symbol.toUpperCase()),
+  );
+}
+
+/** Holdings to price for --quotes: flagged ones, or the largest native coin. */
+export function quoteCandidates(
+  portfolio: Portfolio,
+  flags: ResearchFlag[],
+): Balance[] {
+  const largestFirst = [...portfolio.balances].sort(
+    (a, b) => b.usd_value - a.usd_value,
+  );
+  if (!hasTokenBalances(portfolio.balances)) return largestFirst.slice(0, 1);
+  return flags
+    .filter((flag) => flag.action === "reduce_concentration")
+    .flatMap(
+      (flag) =>
+        largestFirst.find((balance) => balance.symbol === flag.token) ?? [],
+    );
+}
 
 export function ruleBasedAnalysis(
   portfolio: Portfolio,
@@ -37,16 +69,30 @@ export function ruleBasedAnalysis(
     };
   }
 
+  const fullCoverage = hasTokenBalances(balances);
   const lines: string[] = [
     "=".repeat(55),
     "  PORTFOLIO ADVISORY REPORT",
     "=".repeat(55),
-    "\n  1. CONCENTRATION RISK",
   ];
+  if (!fullCoverage) lines.push(`\n  COVERAGE: ${NATIVE_ONLY_NOTE}`);
+  lines.push(
+    fullCoverage
+      ? "\n  1. CONCENTRATION RISK"
+      : "\n  1. CONCENTRATION RISK (not scored: token balances missing)",
+  );
 
   for (const balance of balances) {
     const pct = (balance.usd_value / totalUsd) * 100;
-    if (pct > 50) {
+    if (balance.usd_value === 0 && Number(balance.balance) > 0) {
+      lines.push(
+        `     NO PRICE: ${balance.symbol} on ${balance.chain} is held but has no USD value here`,
+      );
+    } else if (!fullCoverage) {
+      lines.push(
+        `     ${balance.symbol} on ${balance.chain}: ${pct.toFixed(1)}% of the native coins reported`,
+      );
+    } else if (pct > 50) {
       lines.push(
         `     WARNING: ${balance.symbol} is ${pct.toFixed(1)}% of portfolio (>50%)`,
       );
@@ -66,8 +112,10 @@ export function ruleBasedAnalysis(
 
   lines.push("\n  2. MOMENTUM SIGNALS (24h)");
   for (const [symbol, data] of Object.entries(prices)) {
-    const change = Number(data.change_24h ?? 0);
-    if (change > 5) {
+    const change = data.change_24h;
+    if (change === null) {
+      lines.push(`     N/A: ${symbol} 24h change unavailable`);
+    } else if (change > 5) {
       lines.push(`     UP: ${symbol} +${change.toFixed(1)}% — review concentration/risk`);
     } else if (change < -5) {
       lines.push(`     DOWN: ${symbol} ${change.toFixed(1)}% — research before acting`);
@@ -80,10 +128,15 @@ export function ruleBasedAnalysis(
 
   lines.push("\n  3. DIVERSIFICATION");
   const chains = new Set(balances.map((balance) => balance.chain));
-  const score = Math.min(10, balances.length * 2 + chains.size);
-  lines.push(`     Tokens held: ${balances.length}`);
+  lines.push(
+    `     ${fullCoverage ? "Tokens held" : "Native balances seen"}: ${balances.length}`,
+  );
   lines.push(`     Chains used: ${chains.size} (${[...chains].join(", ")})`);
-  lines.push(`     Heuristic score: ${score}/10`);
+  lines.push(
+    fullCoverage
+      ? `     Heuristic score: ${Math.min(10, balances.length * 2 + chains.size)}/10`
+      : "     Not scored: token balances missing",
+  );
 
   lines.push("\n  4. STABLECOIN RATIO");
   const stableUsd = balances
@@ -91,11 +144,13 @@ export function ruleBasedAnalysis(
     .reduce((sum, balance) => sum + balance.usd_value, 0);
   const stablePct = (stableUsd / totalUsd) * 100;
   lines.push(
-    `     Stablecoins: $${stableUsd.toLocaleString("en-US", {
-      minimumFractionDigits: 2,
-    })} (${stablePct.toFixed(1)}%)`,
+    fullCoverage
+      ? `     Stablecoins: $${stableUsd.toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+        })} (${stablePct.toFixed(1)}%)`
+      : "     Not scored: stablecoins are tokens, so they are not in this data",
   );
-  if (stablePct < 10) {
+  if (fullCoverage && stablePct < 10) {
     lines.push("     FLAG: Stablecoin allocation is below this example's 10% heuristic.");
     flags.push({
       action: "review_liquidity",
@@ -114,7 +169,11 @@ export function ruleBasedAnalysis(
       );
     });
   } else {
-    lines.push("     No heuristic flags triggered.");
+    lines.push(
+      fullCoverage
+        ? "     No heuristic flags triggered."
+        : "     No concentration or liquidity flags: check the wallet's token balances before acting.",
+    );
   }
 
   lines.push("");

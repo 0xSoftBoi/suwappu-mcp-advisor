@@ -80,7 +80,7 @@ describe("MCP dual-era protocol", () => {
         "io.modelcontextprotocol/clientCapabilities": {},
         "io.modelcontextprotocol/clientInfo": {
           name: "suwappu-mcp-advisor",
-          version: "2.0.0",
+          version: "2.1.0",
         },
       },
     });
@@ -89,7 +89,7 @@ describe("MCP dual-era protocol", () => {
       capabilities: {},
       clientInfo: {
         name: "suwappu-mcp-advisor",
-        version: "2.0.0",
+        version: "2.1.0",
       },
     });
   });

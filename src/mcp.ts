@@ -3,7 +3,7 @@ export const LEGACY_MCP_PROTOCOL_VERSION = "2025-06-18";
 
 const CLIENT_INFO = {
   name: "suwappu-mcp-advisor",
-  version: "2.0.0",
+  version: "2.1.0",
 };
 export const DEFAULT_OPERATION_TIMEOUT_MS = 25_000;
 const PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion";

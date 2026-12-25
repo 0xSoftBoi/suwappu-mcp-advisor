@@ -8,6 +8,9 @@
  */
 
 import {
+  hasTokenBalances,
+  NATIVE_ONLY_NOTE,
+  quoteCandidates,
   ruleBasedAnalysis,
   type Balance,
   type Portfolio,
@@ -152,7 +155,11 @@ ${JSON.stringify(prices, null, 2)}
 Supported chains:
 ${JSON.stringify(chains, null, 2)}
 
-Discuss concentration, 24h moves, diversification, and stablecoin exposure. Clearly label assumptions and research flags.`;
+${
+    hasTokenBalances(portfolio.balances)
+      ? "Discuss concentration, 24h moves, diversification, and stablecoin exposure."
+      : `Data gap: ${NATIVE_ONLY_NOTE} Say this first. Discuss 24h moves only. Do not draw conclusions about concentration, diversification, or stablecoin and liquidity levels, and do not suggest selling or rebalancing.`
+  } Clearly label assumptions and research flags.`;
 
   const openaiKey = process.env.OPENAI_API_KEY;
   const openaiModel = process.env.OPENAI_MODEL;
@@ -213,42 +220,41 @@ async function showIllustrativeQuotes(
   portfolio: Portfolio,
   flags: ResearchFlag[],
 ): Promise<void> {
+  const holdings = quoteCandidates(portfolio, flags);
+  if (!holdings.length) return;
+
   console.log(
     "\nIllustrative quotes (--quotes): get_quote is read-only; no transaction is prepared, signed, or broadcast.",
   );
+  console.log("Prices are information, not a suggestion to trade.");
 
-  for (const flag of flags) {
+  for (const holding of holdings) {
     try {
-      if (flag.action === "reduce_concentration") {
-        const holding = portfolio.balances.find(
-          (balance) => balance.symbol === flag.token,
-        );
-        const balance = Number(holding?.balance);
-        if (!holding || !Number.isFinite(balance) || balance <= 0 || !holding.chain) {
-          console.log(`  Skip ${flag.token}: no usable held balance/chain.`);
-          continue;
-        }
-
-        const amount = Math.min(balance, 0.1);
-        const quote = await callAdvisorTool<Record<string, unknown>>(
-          client,
-          "get_quote",
-          {
-            from_token: flag.token,
-            to_token: "USDC",
-            amount: String(amount),
-            chain: holding.chain,
-          },
-        );
-        console.log(
-          `  ${amount} ${flag.token} → ${String(
-            quote.to_amount ?? quote.amount_out ?? "?",
-          )} USDC on ${holding.chain}`,
-        );
+      const balance = Number(holding.balance);
+      if (!Number.isFinite(balance) || balance <= 0 || !holding.chain) {
+        console.log(`  Skip ${holding.symbol}: no usable held balance/chain.`);
+        continue;
       }
+
+      const amount = Math.min(balance, 0.1);
+      const quote = await callAdvisorTool<Record<string, unknown>>(
+        client,
+        "get_quote",
+        {
+          from_token: holding.symbol,
+          to_token: "USDC",
+          amount: String(amount),
+          chain: holding.chain,
+        },
+      );
+      console.log(
+        `  ${amount} ${holding.symbol} → ${String(
+          quote.to_amount ?? quote.amount_out ?? "?",
+        )} USDC on ${holding.chain}`,
+      );
     } catch (error) {
       console.log(
-        `  Quote unavailable for ${flag.token}: ${error instanceof Error ? error.message : String(error)}`,
+        `  Quote unavailable for ${holding.symbol}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
@@ -287,12 +293,15 @@ async function main(): Promise<void> {
     }),
   );
   if (!portfolio.balances.length || portfolio.total_usd <= 0) {
-    console.log("Portfolio has no positive balance valuation to analyze.");
+    console.log(
+      "get_portfolio returned no native coin with a USD value, so there is nothing to analyze. It does not report tokens such as USDC, so this does not mean that the wallet is empty.",
+    );
     return;
   }
 
+  const fullCoverage = hasTokenBalances(portfolio.balances);
   console.log(
-    `\nPortfolio value: $${portfolio.total_usd.toLocaleString("en-US", {
+    `\n${fullCoverage ? "Portfolio value" : "Native coins only, tokens not included"}: $${portfolio.total_usd.toLocaleString("en-US", {
       minimumFractionDigits: 2,
     })}`,
   );
@@ -314,19 +323,26 @@ async function main(): Promise<void> {
   const chains = await callAdvisorTool(client, "list_chains");
 
   const analysis = ruleBasedAnalysis(portfolio, prices);
-  const aiAnalysis = await analyzeWithAi(portfolio, prices, chains);
+  let aiAnalysis: string | null = null;
+  try {
+    aiAnalysis = await analyzeWithAi(portfolio, prices, chains);
+  } catch (error) {
+    console.error(
+      `AI notes unavailable: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   if (aiAnalysis) {
     console.log("\nAI research notes:\n");
     console.log(aiAnalysis);
     console.log("\nHeuristic cross-check:\n");
   } else {
     console.log(
-      "\n(No AI provider + model configured — using the deterministic heuristic.)\n",
+      "\n(No AI notes — using the deterministic heuristic.)\n",
     );
   }
   console.log(analysis.report);
 
-  if (args.has("--quotes") && analysis.flags.length) {
+  if (args.has("--quotes")) {
     await showIllustrativeQuotes(client, portfolio, analysis.flags);
   }
 
